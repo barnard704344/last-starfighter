@@ -57,18 +57,20 @@ STATE_DEATH_BLOSSOM = "death_blossom"
 STATE_CREDITS = "credits"
 
 # Level types (from the original game's level planner)
+LEVEL_TRIANGLES = 3      # Zando-Zan blue triangles (movie stage 1)
 LEVEL_FIGHTERS = 1       # Ko-Dan fighters
 LEVEL_METEORS = 2        # Asteroid/meteor field
 LEVEL_COMMAND_SHIP = 0   # Command ship boss
 
 # Default level sequence
-DEFAULT_LEVELS = [1, 2, 1, 1, 2, 1, 1, 1, 0]
+DEFAULT_LEVELS = [3, 2, 3, 1, 2, 3, 1, 1, 0]
 
 # Death Blossom
 DEATH_BLOSSOM_ENABLED = False
 DEATH_BLOSSOM_MALFUNCTION_RATE = 20  # percentage
 
 # Scoring
+SCORE_TRIANGLE = 500
 SCORE_FIGHTER = 1000
 SCORE_METEOR = 250
 SCORE_MISSILE = 500

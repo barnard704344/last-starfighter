@@ -6,8 +6,10 @@ from settings import (
     SCREEN_WIDTH, SCREEN_HEIGHT,
     ENEMY_ACCURACY_CLOSE, ENEMY_ACCURACY_BULLSEYE,
     SCORE_FIGHTER, SCORE_METEOR, SCORE_MISSILE, SCORE_COMMAND_SHIP,
+    SCORE_TRIANGLE,
     RED, YELLOW, WHITE, ORANGE,
 )
+from model_loader import get_model_frame
 
 # Turret orientation shared by all enemies for screen projection
 _turret_yaw = 0.0
@@ -69,7 +71,7 @@ class Enemy:
         rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
         if rz <= 0:
             return 200
-        return max(8, int(2000.0 / rz))
+        return min(400, max(8, int(2000.0 / rz)))
 
     def update(self):
         """Update enemy position and state."""
@@ -149,35 +151,255 @@ class KoDanFighter(Enemy):
         if y is None:
             y = random.uniform(-150, 150)
         if z is None:
-            z = random.uniform(100, 400)
+            z = random.uniform(150, 400)
         super().__init__(x, y, z, health=30, speed=0.8, score_value=SCORE_FIGHTER)
         self.strafe_angle = random.uniform(0, math.pi * 2)
-        self.strafe_speed = random.uniform(0.02, 0.05)
-        self.strafe_radius = random.uniform(30, 80)
+        self.strafe_speed = random.uniform(0.03, 0.06)
+        # AI state — all positions tracked in screen-space (pixels)
+        self.ai_state = "approach"  # approach, attack_run, break_off, flank
+        self.ai_timer = random.randint(60, 150)
+        # Screen-space position we want to maintain (px from center)
+        self.screen_target_x = random.uniform(-250, 250)
+        self.screen_target_y = random.uniform(-150, 150)
+        self.break_dir = random.choice([-1, 1])
+        # Flank orbit
+        self.flank_angle = random.uniform(0, math.pi * 2)
+        self.flank_radius = random.uniform(150, 300)
+        self.flank_z = random.uniform(120, 280)
+
+    def _set_pos_from_screen(self, sx, sy):
+        """Set world x/y to produce screen offset sx, sy pixels from center."""
+        self.x = sx * self.z / 300.0
+        self.y = sy * self.z / 300.0
+
+    def _get_screen_pos(self):
+        """Get current screen position in pixels from center."""
+        return (self.x * 300.0 / max(self.z, 1),
+                self.y * 300.0 / max(self.z, 1))
 
     def update(self):
-        """Update fighter with strafing movement."""
-        super().update()
-        if not self.exploding:
-            # Strafe in a pattern
-            self.strafe_angle += self.strafe_speed
-            self.x += math.cos(self.strafe_angle) * 1.5
-            self.y += math.sin(self.strafe_angle) * 0.8
+        """Update fighter with AI-driven movement."""
+        if self.exploding:
+            self.explosion_timer += 1
+            if self.explosion_timer >= 3:
+                self.explosion_timer = 0
+                self.explosion_frame += 1
+                if self.explosion_frame >= 7:
+                    self.alive = False
+            return
+
+        self.fire_timer -= 1
+        self.strafe_angle += self.strafe_speed
+        self.ai_timer -= 1
+
+        if self.ai_state == "approach":
+            # Close in from distance while circling wide
+            self.z -= self.speed * 0.7
+            # Maintain a wide screen orbit while approaching
+            wobble_x = math.cos(self.strafe_angle) * 40.0
+            wobble_y = math.sin(self.strafe_angle) * 30.0
+            cur_sx, cur_sy = self._get_screen_pos()
+            new_sx = cur_sx + (self.screen_target_x + wobble_x - cur_sx) * 0.06
+            new_sy = cur_sy + (self.screen_target_y + wobble_y - cur_sy) * 0.06
+            self._set_pos_from_screen(new_sx, new_sy)
+            if self.z < 80 or self.ai_timer <= 0:
+                self.ai_state = "attack_run"
+                self.ai_timer = random.randint(30, 60)
+                # Pick a screen-space trajectory: start from current, sweep across
+                cur_sx, cur_sy = self._get_screen_pos()
+                self.attack_start_sx = cur_sx
+                self.attack_start_sy = cur_sy
+                # End on opposite side of screen
+                self.attack_end_sx = -math.copysign(1, cur_sx) * random.uniform(80, 200)
+                self.attack_end_sy = random.uniform(-100, 100)
+                self.attack_t = 0.0
+
+        elif self.ai_state == "attack_run":
+            # Fast dive, sweeping across the screen (not converging to center)
+            self.z -= self.speed * 2.5
+            self.attack_t = min(1.0, self.attack_t + 0.03)
+            sx = self.attack_start_sx + (self.attack_end_sx - self.attack_start_sx) * self.attack_t
+            sy = self.attack_start_sy + (self.attack_end_sy - self.attack_start_sy) * self.attack_t
+            self._set_pos_from_screen(sx, sy)
+            if self.z < 25 or self.ai_timer <= 0:
+                self.ai_state = "break_off"
+                self.ai_timer = random.randint(40, 80)
+                self.break_dir = random.choice([-1, 1])
+                self.break_screen_x = self.break_dir * random.uniform(200, 380)
+                self.break_screen_y = random.uniform(-200, 200)
+
+        elif self.ai_state == "break_off":
+            # Hard break to side and retreat
+            self.z += self.speed * 2.5
+            cur_sx, cur_sy = self._get_screen_pos()
+            new_sx = cur_sx + (self.break_screen_x - cur_sx) * 0.08
+            new_sy = cur_sy + (self.break_screen_y - cur_sy) * 0.08
+            self._set_pos_from_screen(new_sx, new_sy)
+            if self.ai_timer <= 0 or self.z > 300:
+                self.ai_state = "flank"
+                self.ai_timer = random.randint(80, 160)
+                self.flank_angle = math.atan2(new_sy, new_sx)
+                self.flank_radius = random.uniform(150, 300)
+                self.flank_z = random.uniform(120, 280)
+
+        elif self.ai_state == "flank":
+            # Wide orbit at range — visible circling
+            self.z += (self.flank_z - self.z) * 0.04
+            self.flank_angle += self.strafe_speed
+            target_sx = math.cos(self.flank_angle) * self.flank_radius
+            target_sy = math.sin(self.flank_angle) * self.flank_radius * 0.7
+            cur_sx, cur_sy = self._get_screen_pos()
+            new_sx = cur_sx + (target_sx - cur_sx) * 0.06
+            new_sy = cur_sy + (target_sy - cur_sy) * 0.06
+            self._set_pos_from_screen(new_sx, new_sy)
+            if self.ai_timer <= 0:
+                self.ai_state = "approach"
+                self.ai_timer = random.randint(60, 120)
+                side = random.choice([-1, 1])
+                self.screen_target_x = side * random.uniform(100, 280)
+                self.screen_target_y = random.uniform(-150, 150)
+
+        # Clamp
+        self.x = max(-500, min(500, self.x))
+        self.y = max(-400, min(400, self.y))
+        if self.z < 5:
+            self.z = 5
 
     def _draw_shape(self, surface, sx, sy, size):
-        """Draw Ko-Dan fighter as a diamond shape."""
-        half = size // 2
-        points = [
-            (sx, sy - half),      # top
-            (sx + half, sy),      # right
-            (sx, sy + half),      # bottom
-            (sx - half, sy),      # left
-        ]
-        pygame.draw.polygon(surface, (200, 50, 50), points)
-        pygame.draw.polygon(surface, (255, 100, 100), points, 1)
-        # Engine glow
-        if size > 15:
-            pygame.draw.circle(surface, ORANGE, (sx, sy + half + 2), max(2, size // 6))
+        """Draw Ko-Dan fighter using pre-rendered 3D model."""
+        angle = math.degrees(self.strafe_angle * 2) % 360
+        frame = get_model_frame("fighter", angle)
+        if frame:
+            scaled = pygame.transform.scale(frame, (size, size))
+            surface.blit(scaled, (sx - size // 2, sy - size // 2))
+        else:
+            # Fallback placeholder
+            half = size // 2
+            points = [
+                (sx, sy - half),
+                (sx + half, sy),
+                (sx, sy + half),
+                (sx - half, sy),
+            ]
+            pygame.draw.polygon(surface, (200, 50, 50), points)
+            pygame.draw.polygon(surface, (255, 100, 100), points, 1)
+
+
+class ZandoZan(Enemy):
+    """Blue triangle training target - passive, just floats around the ship.
+
+    Bypasses 3D projection entirely — positions are screen-space pixels.
+    """
+
+    COLLISION_DAMAGE = 0
+    hit_player = False  # never hits player
+    _spawn_index = 0  # class-level counter for ring distribution
+    _alive_count = 0   # track how many are still alive
+
+    def __init__(self, x=None, y=None, z=None):
+        # z controls apparent size only
+        if z is None:
+            z = random.uniform(60, 180)
+        super().__init__(0, 0, z, health=15, speed=0.0, score_value=SCORE_TRIANGLE)
+        ZandoZan._alive_count += 1
+        self.spin_angle = random.uniform(0, 360)
+        self.spin_speed = random.uniform(2, 5)
+
+        # ---- Screen-space home position (pixels from screen center) ----
+        angle = (ZandoZan._spawn_index * 2.399) + random.uniform(-0.3, 0.3)
+        ZandoZan._spawn_index += 1
+        dist = random.uniform(130, 330)
+        self._home_sx = math.cos(angle) * dist
+        self._home_sy = math.sin(angle) * dist * 0.7
+
+        # ---- Lissajous drift in screen pixels ----
+        self._phase_x = random.uniform(0, math.pi * 2)
+        self._phase_y = random.uniform(0, math.pi * 2)
+        self._phase_x2 = random.uniform(0, math.pi * 2)
+        self._phase_y2 = random.uniform(0, math.pi * 2)
+        base = random.uniform(0.01, 0.025)
+        self._freq_x = base * random.choice([1.0, 1.3, 1.7, 2.1])
+        self._freq_y = base * random.choice([0.7, 1.1, 1.5, 1.9])
+        self._freq_x2 = base * random.uniform(0.3, 0.6)
+        self._freq_y2 = base * random.uniform(0.4, 0.7)
+        self._drift_px = random.uniform(40, 90)  # pixels of wobble
+
+        # Current screen-space position
+        self._cur_sx = SCREEN_WIDTH // 2 + self._home_sx
+        self._cur_sy = SCREEN_HEIGHT // 2 + self._home_sy
+
+    # ---- Override projection: screen pos is computed directly ----
+    @property
+    def screen_x(self):
+        return int(self._cur_sx)
+
+    @property
+    def screen_y(self):
+        return int(self._cur_sy)
+
+    @property
+    def screen_size(self):
+        return min(400, max(8, int(2000.0 / self.z)))
+
+    def update(self):
+        if self.exploding:
+            self.explosion_timer += 1
+            if self.explosion_timer >= 3:
+                self.explosion_timer = 0
+                self.explosion_frame += 1
+                if self.explosion_frame >= 7:
+                    self.alive = False
+                    ZandoZan._alive_count = max(0, ZandoZan._alive_count - 1)
+            return
+
+        self.spin_angle = (self.spin_angle + self.spin_speed) % 360
+
+        # When 3 or fewer remain, drift home position toward center so player can reach them
+        if ZandoZan._alive_count <= 3:
+            self._home_sx *= 0.995
+            self._home_sy *= 0.995
+            # Also grow closer in z for a bigger target
+            self.z = max(50, self.z - 0.05)
+
+        # Advance phases
+        self._phase_x += self._freq_x
+        self._phase_y += self._freq_y
+        self._phase_x2 += self._freq_x2
+        self._phase_y2 += self._freq_y2
+
+        # Lissajous drift in pixel space — can never converge to center
+        dx = math.sin(self._phase_x) * self._drift_px + \
+             math.sin(self._phase_x2) * self._drift_px * 0.4
+        dy = math.sin(self._phase_y) * self._drift_px + \
+             math.cos(self._phase_y2) * self._drift_px * 0.4
+
+        self._cur_sx = SCREEN_WIDTH // 2 + self._home_sx + dx
+        self._cur_sy = SCREEN_HEIGHT // 2 + self._home_sy + dy
+
+        # Keep world x/y/z roughly consistent for radar/globe display
+        self.x = (self._cur_sx - SCREEN_WIDTH // 2) * self.z / 300.0
+        self.y = (self._cur_sy - SCREEN_HEIGHT // 2) * self.z / 300.0
+
+    def should_fire(self):
+        """Training targets don't fire missiles."""
+        return False
+
+    def _draw_shape(self, surface, sx, sy, size):
+        """Draw using pre-rendered 3D tetrahedron model."""
+        frame = get_model_frame("triangle", self.spin_angle)
+        if frame:
+            scaled = pygame.transform.scale(frame, (size, size))
+            surface.blit(scaled, (sx - size // 2, sy - size // 2))
+        else:
+            # Fallback: simple blue triangle
+            half = size // 2
+            points = [
+                (sx, sy - half),
+                (sx - half, sy + half),
+                (sx + half, sy + half),
+            ]
+            pygame.draw.polygon(surface, (60, 100, 200), points)
+            pygame.draw.polygon(surface, (100, 150, 255), points, 1)
 
 
 class Meteor(Enemy):
@@ -194,6 +416,10 @@ class Meteor(Enemy):
         self.rotation = random.uniform(0, 360)
         self.rot_speed = random.uniform(-3, 3)
         self.vertices = self._generate_shape()
+        # Drift velocity — meteors come from different angles
+        self.vx = random.uniform(-2.0, 2.0)
+        self.vy = random.uniform(-1.5, 1.5)
+        self.tumble = random.uniform(-0.5, 0.5)  # z wobble
 
     def _generate_shape(self):
         """Generate irregular polygon vertices for the meteor."""
@@ -209,24 +435,32 @@ class Meteor(Enemy):
         super().update()
         if not self.exploding:
             self.rotation += self.rot_speed
+            self.x += self.vx
+            self.y += self.vy
 
     def should_fire(self):
         """Meteors don't fire."""
         return False
 
     def _draw_shape(self, surface, sx, sy, size):
-        """Draw meteor as an irregular polygon."""
-        half = size // 2
-        rad = math.radians(self.rotation)
-        points = []
-        for vx, vy in self.vertices:
-            # Rotate
-            rx = vx * math.cos(rad) - vy * math.sin(rad)
-            ry = vx * math.sin(rad) + vy * math.cos(rad)
-            points.append((sx + int(rx * half), sy + int(ry * half)))
-        if len(points) >= 3:
-            pygame.draw.polygon(surface, (140, 120, 100), points)
-            pygame.draw.polygon(surface, (180, 160, 140), points, 1)
+        """Draw meteor using pre-rendered 3D model."""
+        angle = self.rotation % 360
+        frame = get_model_frame("meteor", angle)
+        if frame:
+            scaled = pygame.transform.scale(frame, (size, size))
+            surface.blit(scaled, (sx - size // 2, sy - size // 2))
+        else:
+            # Fallback placeholder
+            half = size // 2
+            rad = math.radians(self.rotation)
+            points = []
+            for vx, vy in self.vertices:
+                rx = vx * math.cos(rad) - vy * math.sin(rad)
+                ry = vx * math.sin(rad) + vy * math.cos(rad)
+                points.append((sx + int(rx * half), sy + int(ry * half)))
+            if len(points) >= 3:
+                pygame.draw.polygon(surface, (140, 120, 100), points)
+                pygame.draw.polygon(surface, (180, 160, 140), points, 1)
 
 
 class CommandShip(Enemy):
@@ -237,18 +471,29 @@ class CommandShip(Enemy):
         self.phase = 0
         self.phase_timer = 0
         self.turret_angle = 0
+        self.target_x = 0
+        self.target_y = 0
+        self.maneuver_timer = random.randint(100, 200)
 
     def update(self):
         super().update()
         if not self.exploding:
             self.turret_angle += 1
             self.phase_timer += 1
-            # Slow approach
-            if self.z > 80:
-                self.z -= 0.05
-            # Slight movement
-            self.x = math.sin(self.phase_timer * 0.01) * 30
-            self.y = math.cos(self.phase_timer * 0.013) * 20
+            self.maneuver_timer -= 1
+            # Slow approach to combat range
+            if self.z > 100:
+                self.z -= 0.15
+            # Shift to new positions periodically
+            if self.maneuver_timer <= 0:
+                self.maneuver_timer = random.randint(120, 250)
+                self.target_x = random.uniform(-80, 80)
+                self.target_y = random.uniform(-50, 50)
+            self.x += (self.target_x - self.x) * 0.01
+            self.y += (self.target_y - self.y) * 0.01
+            # Subtle oscillation on top
+            self.x += math.sin(self.phase_timer * 0.015) * 0.5
+            self.y += math.cos(self.phase_timer * 0.018) * 0.3
 
     def should_fire(self):
         """Command ship fires more frequently."""
@@ -258,24 +503,22 @@ class CommandShip(Enemy):
         return False
 
     def _draw_shape(self, surface, sx, sy, size):
-        """Draw command ship as a large rectangular shape."""
-        half_w = size
-        half_h = size // 2
-        # Main hull
-        rect = pygame.Rect(sx - half_w, sy - half_h, half_w * 2, half_h * 2)
-        pygame.draw.rect(surface, (80, 80, 100), rect)
-        pygame.draw.rect(surface, (150, 150, 180), rect, 2)
-        # Bridge
-        bridge_w = half_w // 2
-        bridge_h = half_h // 3
-        bridge_rect = pygame.Rect(sx - bridge_w, sy - half_h - bridge_h, bridge_w * 2, bridge_h)
-        pygame.draw.rect(surface, (100, 100, 130), bridge_rect)
-        pygame.draw.rect(surface, (180, 180, 210), bridge_rect, 1)
-        # Engine glow
-        if size > 30:
-            for i in range(-2, 3):
-                gx = sx + i * (half_w // 3)
-                pygame.draw.circle(surface, (100, 150, 255), (gx, sy + half_h + 3), max(2, size // 10))
+        """Draw command ship using pre-rendered 3D model."""
+        angle = (self.turret_angle * 0.5) % 360
+        frame = get_model_frame("command_ship", angle)
+        if frame:
+            # Command ship is wider, scale to 2x width
+            w = size * 2
+            h = size
+            scaled = pygame.transform.scale(frame, (w, h))
+            surface.blit(scaled, (sx - w // 2, sy - h // 2))
+        else:
+            # Fallback placeholder
+            half_w = size
+            half_h = size // 2
+            rect = pygame.Rect(sx - half_w, sy - half_h, half_w * 2, half_h * 2)
+            pygame.draw.rect(surface, (80, 80, 100), rect)
+            pygame.draw.rect(surface, (150, 150, 180), rect, 2)
 
 
 class EnemyMissile:
@@ -347,6 +590,12 @@ class EnemyMissile:
         sx = self.screen_x
         sy = self.screen_y
         size = self.screen_size
-        pygame.draw.circle(surface, YELLOW, (sx, sy), max(2, size // 2))
+        # Try 3D model
+        frame = get_model_frame("missile", (pygame.time.get_ticks() // 50) % 360)
+        if frame:
+            scaled = pygame.transform.scale(frame, (size, size))
+            surface.blit(scaled, (sx - size // 2, sy - size // 2))
+        else:
+            pygame.draw.circle(surface, YELLOW, (sx, sy), max(2, size // 2))
         # Trail
         pygame.draw.line(surface, ORANGE, (sx, sy), (sx, sy + size), max(1, size // 4))

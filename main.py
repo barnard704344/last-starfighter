@@ -15,7 +15,7 @@ import pygame
 
 from settings import *
 from player import Player
-from enemies import KoDanFighter, Meteor, CommandShip, EnemyMissile, set_turret_orientation
+from enemies import KoDanFighter, ZandoZan, Meteor, CommandShip, EnemyMissile, set_turret_orientation
 from weapons import LaserBeam, ParticleBeamShot, PhotonBolt, DeathBlossom
 from starfield import Starfield
 from hud import HUD
@@ -23,6 +23,7 @@ from assets import (
     load_image, load_all_sounds, load_voice_clips,
     load_explosion_sets, load_bootup_screens, load_gauge_frames,
 )
+from model_loader import load_all_models
 
 
 class Game:
@@ -98,6 +99,9 @@ class Game:
         self.has_music = os.path.exists(music_path)
         self.music_path = music_path
         self.music_enabled = True
+
+        # 3D Models
+        load_all_models()
         self.sfx_enabled = True
 
         # Background images
@@ -553,7 +557,14 @@ class Game:
 
         level_type = self.levels[self.current_level_idx]
 
-        if level_type == LEVEL_FIGHTERS:
+        if level_type == LEVEL_TRIANGLES:
+            num = 8 + self.current_level_idx * 2
+            ZandoZan._spawn_index = 0  # reset ring distribution
+            ZandoZan._alive_count = 0  # reset alive tracker
+            for _ in range(num):
+                self.enemies.append(ZandoZan())
+            self.enemies_this_level = num
+        elif level_type == LEVEL_FIGHTERS:
             num = 5 + self.current_level_idx * 2
             for _ in range(num):
                 self.enemies.append(KoDanFighter())
@@ -660,6 +671,15 @@ class Game:
         # Update enemies
         for enemy in self.enemies:
             enemy.update()
+            # Check ZandoZan collision damage
+            if isinstance(enemy, ZandoZan) and enemy.hit_player:
+                enemy.hit_player = False
+                destroyed = self.player.take_damage(ZandoZan.COLLISION_DAMAGE)
+                self.play_sound("phit1")
+                self.screen_shake = 5
+                if destroyed:
+                    self._player_destroyed()
+                    return
         self.enemies = [e for e in self.enemies if e.alive]
 
         # Update enemy missiles
@@ -741,6 +761,8 @@ class Game:
         level_type = self.levels[self.current_level_idx] if self.current_level_idx < len(self.levels) else -1
         if level_type == LEVEL_METEORS and len(self.enemies) < 5 and self.level_timer < 600:
             self.enemies.append(Meteor())
+        elif level_type == LEVEL_TRIANGLES and len(self.enemies) < 4 and self.level_timer < 600:
+            self.enemies.append(ZandoZan())
 
     def _fire_weapon(self, weapon_type):
         """Create a projectile for the fired weapon."""
@@ -855,7 +877,7 @@ class Game:
 
         # Draw level indicator
         level_type = self.levels[self.current_level_idx] if self.current_level_idx < len(self.levels) else -1
-        level_names = {LEVEL_FIGHTERS: "FIGHTERS", LEVEL_METEORS: "METEORS", LEVEL_COMMAND_SHIP: "COMMAND SHIP"}
+        level_names = {LEVEL_TRIANGLES: "TRAINING", LEVEL_FIGHTERS: "FIGHTERS", LEVEL_METEORS: "METEORS", LEVEL_COMMAND_SHIP: "COMMAND SHIP"}
         ltxt = self.hud.font_small.render(
             f"LEVEL {self.current_level_idx + 1}: {level_names.get(level_type, '???')}", True, GREEN
         )
@@ -887,7 +909,7 @@ class Game:
 
         if self.current_level_idx < len(self.levels):
             level_type = self.levels[self.current_level_idx]
-            level_names = {LEVEL_FIGHTERS: "FIGHTER SQUADRON", LEVEL_METEORS: "METEOR FIELD",
+            level_names = {LEVEL_TRIANGLES: "TRAINING TARGETS", LEVEL_FIGHTERS: "FIGHTER SQUADRON", LEVEL_METEORS: "METEOR FIELD",
                            LEVEL_COMMAND_SHIP: "COMMAND SHIP"}
             self.hud.draw_message(self.screen,
                                   f"NEXT: {level_names.get(level_type, 'UNKNOWN')}",
