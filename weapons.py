@@ -10,11 +10,14 @@ from settings import (
 
 
 class LaserBeam:
-    """Player laser shot - instant beam from center to reticle."""
+    """Player laser shot - twin beams from corners converging on reticle."""
+
+    # Gun turret positions (top-left, top-right, and bottom-center of the cockpit)
+    LEFT_GUN = (0, 0)
+    RIGHT_GUN = (SCREEN_WIDTH, 0)
+    BOTTOM_GUN = (SCREEN_WIDTH // 2, SCREEN_HEIGHT)
 
     def __init__(self, reticle_x, reticle_y):
-        self.start_x = SCREEN_WIDTH // 2
-        self.start_y = SCREEN_HEIGHT // 2
         self.end_x = reticle_x
         self.end_y = reticle_y
         self.lifetime = 6
@@ -31,12 +34,27 @@ class LaserBeam:
             return
         alpha = self.lifetime / 6.0
         color = (int(255 * alpha), int(50 * alpha), int(50 * alpha))
-        width = max(1, int(3 * alpha))
-        pygame.draw.line(surface, color, (self.start_x, self.start_y),
-                         (self.end_x, self.end_y), width)
-        # Glow at the tip
-        pygame.draw.circle(surface, (255, 200, 200), (self.end_x, self.end_y),
-                           max(1, int(5 * alpha)))
+        spread = max(2, int(14 * alpha))  # wide end at gun
+        tip = max(1, int(1 * alpha))     # narrow at reticle
+        ex, ey = self.end_x, self.end_y
+        # Draw tapered beams as polygons (wide at gun, thin at target)
+        for gun in (self.LEFT_GUN, self.RIGHT_GUN, self.BOTTOM_GUN):
+            gx, gy = gun
+            dx = ex - gx
+            dy = ey - gy
+            dist = max(1, math.sqrt(dx * dx + dy * dy))
+            # Perpendicular offset for width
+            px, py = -dy / dist, dx / dist
+            poly = [
+                (gx + px * spread, gy + py * spread),
+                (gx - px * spread, gy - py * spread),
+                (ex - px * tip, ey - py * tip),
+                (ex + px * tip, ey + py * tip),
+            ]
+            pygame.draw.polygon(surface, color, poly)
+        # Glow at the convergence point
+        pygame.draw.circle(surface, (255, 200, 200), (ex, ey),
+                           max(1, int(3 * alpha)))
 
 
 class ParticleBeamShot:

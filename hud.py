@@ -21,9 +21,14 @@ class HUD:
         self.hud_y = (SCREEN_HEIGHT - self.inner_hud.get_height()) // 2
 
         # Scanner center positions (relative to HUD)
+        self.scanner_left_upper = (105, 122)    # left upper sphere - front scanner
+        self.scanner_right_upper = (655, 122)   # right upper sphere - side scanner
         self.scanner_left_center = (145, 420)   # left lower sphere - hull temp
-        self.scanner_right_upper = (615, 155)    # right upper - targeting
-        self.scanner_right_lower = (615, 420)    # right lower - enemy damage
+        self.scanner_right_lower = (615, 420)   # right lower - enemy damage
+        self.globe_radius = 75                  # radius to fit inside HUD circles
+
+        # Wireframe globe rotation
+        self.globe_rotation = 0.0
 
         # Weapon gauge positions
         self.laser_gauge_top_left = (100, 180)
@@ -47,14 +52,27 @@ class HUD:
         if self.blink_timer >= 15:
             self.blink_timer = 0
             self.blink_on = not self.blink_on
+        self.globe_rotation += 0.02
 
-    def draw(self, surface, player):
+    def draw(self, surface, player, enemies=None, missiles=None):
         """Draw the full HUD overlay."""
         # Draw outer HUD (green frame)
         surface.blit(self.outer_hud, (self.hud_x, self.hud_y))
 
         # Draw weapon gauges
         self._draw_weapon_gauges(surface, player)
+
+        # Draw wireframe globe scanners (behind inner HUD frame)
+        if enemies is None:
+            enemies = []
+        if missiles is None:
+            missiles = []
+        yaw_rad = math.radians(player.turret_yaw)
+        pitch_rad = math.radians(player.turret_pitch)
+        self._draw_scanner_globe(surface, self.scanner_left_upper, enemies, missiles,
+                                 yaw=yaw_rad, pitch=pitch_rad, view_angle=0)
+        self._draw_scanner_globe(surface, self.scanner_right_upper, enemies, missiles,
+                                 yaw=yaw_rad, pitch=pitch_rad, view_angle=math.pi / 2)
 
         # Draw inner HUD
         surface.blit(self.inner_hud, (self.hud_x, self.hud_y))
@@ -176,6 +194,175 @@ class HUD:
         cx = SCREEN_WIDTH // 2
         surface.blit(score_txt, (cx - score_txt.get_width() // 2, SCREEN_HEIGHT - 50))
         surface.blit(enemies_txt, (cx - enemies_txt.get_width() // 2, SCREEN_HEIGHT - 30))
+
+    def _draw_scanner_globe(self, surface, scanner_pos, enemies, missiles, yaw=0, pitch=0, view_angle=0):
+        """Draw a wireframe globe scanner with enemy positions in 3D perspective."""
+        cx = self.hud_x + scanner_pos[0]
+        cy = self.hud_y + scanner_pos[1]
+        radius = self.globe_radius
+
+        # Clip to globe area
+        clip_rect = pygame.Rect(cx - radius, cy - radius, radius * 2, radius * 2)
+        old_clip = surface.get_clip()
+        surface.set_clip(clip_rect)
+
+        # Dark background
+        pygame.draw.circle(surface, (5, 10, 5), (cx, cy), radius)
+
+        # Full 3D rotation: yaw (Y-axis) + pitch (X-axis) + view offset
+        rot_y = yaw + view_angle
+        rot_x = pitch
+        cam_dist = 3.5
+
+        cos_y = math.cos(rot_y)
+        sin_y = math.sin(rot_y)
+        cos_x = math.cos(rot_x)
+        sin_x = math.sin(rot_x)
+
+        def project_3d(sx, sy, sz):
+            """Perspective project with full yaw + pitch rotation."""
+            # Rotate around Y axis (yaw)
+            rx = sx * cos_y - sz * sin_y
+            rz = sx * sin_y + sz * cos_y
+            ry = sy
+            # Rotate around X axis (pitch)
+            ry2 = ry * cos_x - rz * sin_x
+            rz2 = ry * sin_x + rz * cos_x
+            # Perspective divide
+            depth = cam_dist + rz2
+            if depth < 0.1:
+                return None, None, rz2
+            scale = cam_dist / depth
+            px = int(cx + rx * radius * scale)
+            py = int(cy - ry2 * radius * scale)
+            return px, py, rz2
+
+        # Draw longitude lines (vertical great circles)
+        num_lon = 8
+        for i in range(num_lon):
+            lon_angle = (i * math.pi / num_lon)
+            points = []
+            for t in range(0, 49):
+                lat = (t / 48.0) * math.pi - math.pi / 2
+                sx = math.cos(lat) * math.cos(lon_angle)
+                sy = math.sin(lat)
+                sz = math.cos(lat) * math.sin(lon_angle)
+                px, py, rz = project_3d(sx, sy, sz)
+                if px is not None and rz > -0.8:
+                    points.append((px, py))
+                else:
+                    if len(points) > 1:
+                        pygame.draw.lines(surface, DARK_GREEN, False, points, 1)
+                    points = []
+            if len(points) > 1:
+                pygame.draw.lines(surface, DARK_GREEN, False, points, 1)
+
+        # Draw latitude lines (horizontal circles)
+        num_lat = 7
+        for i in range(1, num_lat):
+            lat = (i / num_lat) * math.pi - math.pi / 2
+            points = []
+            for t in range(0, 49):
+                lon = (t / 48.0) * math.pi * 2
+                sx = math.cos(lat) * math.cos(lon)
+                sy = math.sin(lat)
+                sz = math.cos(lat) * math.sin(lon)
+                px, py, rz = project_3d(sx, sy, sz)
+                if px is not None and rz > -0.8:
+                    points.append((px, py))
+                else:
+                    if len(points) > 1:
+                        pygame.draw.lines(surface, DARK_GREEN, False, points, 1)
+                    points = []
+            if len(points) > 1:
+                pygame.draw.lines(surface, DARK_GREEN, False, points, 1)
+
+        # Plot enemy positions inside the globe volume
+        for enemy in enemies:
+            if enemy.exploding or not enemy.alive:
+                continue
+            # Map enemy 3D position into the unit sphere
+            max_range = 500.0
+            nx = enemy.x / max_range
+            ny = enemy.y / max_range
+            nz = enemy.z / max_range
+            # Clamp to sphere surface if outside
+            dist = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if dist > 1.0:
+                nx /= dist
+                ny /= dist
+                nz /= dist
+            # Project using the same perspective
+            px, py, rz = project_3d(nx * 0.9, ny * 0.9, nz * 0.9)
+            if px is not None and rz > -0.6:
+                # Brighter when closer to front
+                brightness = min(255, int(150 + 105 * max(-1, min(1, rz))))
+                dot_color = (brightness, brightness // 3, 0)
+                pygame.draw.circle(surface, dot_color, (px, py), 3)
+                pygame.draw.circle(surface, YELLOW, (px, py), 1)
+
+        # Draw threat band on the globe surface (thick stripe around equator)
+        # Build threat map: longitude angle -> intensity
+        num_segments = 36
+        threats = [0.0] * num_segments
+        for enemy in enemies:
+            if enemy.exploding or not enemy.alive:
+                continue
+            angle = math.atan2(enemy.x, enemy.z)
+            closeness = max(0, 1.0 - enemy.z / 500.0)
+            seg = int(((angle + math.pi) / (2 * math.pi)) * num_segments) % num_segments
+            threats[seg] = max(threats[seg], 0.4 + closeness * 0.6)
+            threats[(seg - 1) % num_segments] = max(threats[(seg - 1) % num_segments], 0.2 + closeness * 0.3)
+            threats[(seg + 1) % num_segments] = max(threats[(seg + 1) % num_segments], 0.2 + closeness * 0.3)
+        for missile in missiles:
+            if not missile.alive:
+                continue
+            angle = math.atan2(missile.x, missile.z)
+            closeness = max(0, 1.0 - missile.z / 500.0)
+            seg = int(((angle + math.pi) / (2 * math.pi)) * num_segments) % num_segments
+            threats[seg] = min(1.0, max(threats[seg], 0.7 + closeness * 0.3))
+            threats[(seg - 1) % num_segments] = min(1.0, max(threats[(seg - 1) % num_segments], 0.5 + closeness * 0.3))
+            threats[(seg + 1) % num_segments] = min(1.0, max(threats[(seg + 1) % num_segments], 0.5 + closeness * 0.3))
+        # Draw band as quads on sphere surface between two latitude lines
+        lat_top = 0.35     # ~20 degrees above equator
+        lat_bot = -0.35    # ~20 degrees below equator
+        for i in range(num_segments):
+            lon1 = (i / num_segments) * math.pi * 2
+            lon2 = ((i + 1) / num_segments) * math.pi * 2
+            # Four corners on the sphere surface
+            corners_3d = []
+            for lat, lon in [(lat_top, lon1), (lat_top, lon2), (lat_bot, lon2), (lat_bot, lon1)]:
+                sx = math.cos(lat) * math.cos(lon)
+                sy = math.sin(lat)
+                sz = math.cos(lat) * math.sin(lon)
+                corners_3d.append((sx, sy, sz))
+            # Project all four corners
+            projected = []
+            visible = True
+            for sx, sy, sz in corners_3d:
+                px, py, rz = project_3d(sx, sy, sz)
+                if px is None or rz < -0.5:
+                    visible = False
+                    break
+                projected.append((px, py))
+            if not visible or len(projected) != 4:
+                continue
+            t = threats[i]
+            if t > 0.1:
+                r_val = min(255, int(255 * t))
+                g_val = int(50 * (1 - t))
+                color = (r_val, g_val, 0)
+            else:
+                color = (0, 80, 0)
+            pygame.draw.polygon(surface, color, projected)
+            # Draw edges for definition
+            edge_color = (min(255, color[0] + 40), min(255, color[1] + 20), 0)
+            pygame.draw.polygon(surface, edge_color, projected, 1)
+
+        # Globe border
+        pygame.draw.circle(surface, GREEN, (cx, cy), radius, 2)
+
+        surface.set_clip(old_clip)
 
     def draw_message(self, surface, text, y=None, color=GREEN, font=None):
         """Draw a centered message on screen."""

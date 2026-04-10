@@ -75,14 +75,14 @@ class Player:
         if target_yaw != 0:
             self.turret_vel_yaw += (target_yaw - self.turret_vel_yaw) * TURRET_ACCEL
         else:
-            self.turret_vel_yaw *= 0.85  # friction
+            self.turret_vel_yaw *= 0.5  # quick decel on release
             if abs(self.turret_vel_yaw) < 0.1:
                 self.turret_vel_yaw = 0
 
         if target_pitch != 0:
             self.turret_vel_pitch += (target_pitch - self.turret_vel_pitch) * TURRET_ACCEL
         else:
-            self.turret_vel_pitch *= 0.85
+            self.turret_vel_pitch *= 0.5  # quick decel on release
             if abs(self.turret_vel_pitch) < 0.1:
                 self.turret_vel_pitch = 0
 

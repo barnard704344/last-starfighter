@@ -9,6 +9,17 @@ from settings import (
     RED, YELLOW, WHITE, ORANGE,
 )
 
+# Turret orientation shared by all enemies for screen projection
+_turret_yaw = 0.0
+_turret_pitch = 0.0
+
+
+def set_turret_orientation(yaw_deg, pitch_deg):
+    """Set the current turret orientation for enemy screen projection."""
+    global _turret_yaw, _turret_pitch
+    _turret_yaw = math.radians(yaw_deg)
+    _turret_pitch = math.radians(pitch_deg)
+
 
 class Enemy:
     """Base enemy class."""
@@ -30,26 +41,35 @@ class Enemy:
 
     @property
     def screen_x(self):
-        """Project 3D x to screen x based on depth."""
-        if self.z <= 0:
+        """Project 3D x to screen x based on depth and turret rotation."""
+        # Rotate enemy position by turret yaw
+        rx = self.x * math.cos(-_turret_yaw) - self.z * math.sin(-_turret_yaw)
+        rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
+        if rz <= 0:
             return SCREEN_WIDTH // 2
-        scale = 300.0 / self.z
-        return int(SCREEN_WIDTH / 2 + self.x * scale)
+        scale = 300.0 / rz
+        return int(SCREEN_WIDTH / 2 + rx * scale)
 
     @property
     def screen_y(self):
-        """Project 3D y to screen y based on depth."""
-        if self.z <= 0:
+        """Project 3D y to screen y based on depth and turret rotation."""
+        # Rotate by turret yaw to get effective z
+        rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
+        # Rotate y by turret pitch
+        ry = self.y * math.cos(-_turret_pitch) - rz * math.sin(-_turret_pitch)
+        rz2 = self.y * math.sin(-_turret_pitch) + rz * math.cos(-_turret_pitch)
+        if rz2 <= 0:
             return SCREEN_HEIGHT // 2
-        scale = 300.0 / self.z
-        return int(SCREEN_HEIGHT / 2 + self.y * scale)
+        scale = 300.0 / rz2
+        return int(SCREEN_HEIGHT / 2 + ry * scale)
 
     @property
     def screen_size(self):
-        """Size on screen based on depth."""
-        if self.z <= 0:
+        """Size on screen based on effective depth after turret rotation."""
+        rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
+        if rz <= 0:
             return 200
-        return max(8, int(2000.0 / self.z))
+        return max(8, int(2000.0 / rz))
 
     def update(self):
         """Update enemy position and state."""
@@ -273,21 +293,33 @@ class EnemyMissile:
     def screen_x(self):
         if self.z <= 0:
             return SCREEN_WIDTH // 2
-        scale = 300.0 / self.z
-        return int(SCREEN_WIDTH / 2 + self.x * scale)
+        rx = self.x * math.cos(-_turret_yaw) - self.z * math.sin(-_turret_yaw)
+        rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
+        if rz <= 0:
+            return SCREEN_WIDTH // 2
+        scale = 300.0 / rz
+        return int(SCREEN_WIDTH / 2 + rx * scale)
 
     @property
     def screen_y(self):
         if self.z <= 0:
             return SCREEN_HEIGHT // 2
-        scale = 300.0 / self.z
-        return int(SCREEN_HEIGHT / 2 + self.y * scale)
+        rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
+        ry = self.y * math.cos(-_turret_pitch) - rz * math.sin(-_turret_pitch)
+        rz2 = self.y * math.sin(-_turret_pitch) + rz * math.cos(-_turret_pitch)
+        if rz2 <= 0:
+            return SCREEN_HEIGHT // 2
+        scale = 300.0 / rz2
+        return int(SCREEN_HEIGHT / 2 + ry * scale)
 
     @property
     def screen_size(self):
         if self.z <= 0:
             return 30
-        return max(4, int(600.0 / self.z))
+        rz = self.x * math.sin(-_turret_yaw) + self.z * math.cos(-_turret_yaw)
+        if rz <= 0:
+            return 30
+        return max(4, int(600.0 / rz))
 
     def update(self):
         """Missile moves towards the player (z decreases)."""

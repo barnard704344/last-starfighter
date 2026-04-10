@@ -1,8 +1,8 @@
 """Game settings and constants for Starfighter."""
 import os
 
-# Paths - relative to the original game folder (one level up)
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Paths - relative to the project root
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 IMAGES_DIR = os.path.join(BASE_DIR, "Images")
 SOUNDS_DIR = os.path.join(BASE_DIR, "Sounds")
 MODELS_DIR = os.path.join(BASE_DIR, "Models")
@@ -32,8 +32,8 @@ PHOTON_BOLT_COUNT = 20
 WEAPON_RECHARGE_RATE = 0.15  # per frame
 
 # Turret
-TURRET_SPEED = 24.0
-TURRET_ACCEL = 1.8
+TURRET_SPEED = 2.0
+TURRET_ACCEL = 0.15
 RETICLE_SPEED = 5.0
 
 # Weapons

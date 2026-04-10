@@ -15,7 +15,7 @@ import pygame
 
 from settings import *
 from player import Player
-from enemies import KoDanFighter, Meteor, CommandShip, EnemyMissile
+from enemies import KoDanFighter, Meteor, CommandShip, EnemyMissile, set_turret_orientation
 from weapons import LaserBeam, ParticleBeamShot, PhotonBolt, DeathBlossom
 from starfield import Starfield
 from hud import HUD
@@ -653,6 +653,7 @@ class Game:
         """Update gameplay."""
         keys_state = self._get_keys_state()
         self.player.update(keys_state)
+        set_turret_orientation(self.player.turret_yaw, self.player.turret_pitch)
         self.starfield.update(self.player.turret_vel_yaw, self.player.turret_vel_pitch)
         self.level_timer += 1
 
@@ -843,7 +844,7 @@ class Game:
 
         # Draw HUD
         self.hud.update()
-        self.hud.draw(game_surface, self.player)
+        self.hud.draw(game_surface, self.player, self.enemies, self.enemy_missiles)
 
         # Draw weapon indicator
         weapon_names = {"laser": "LASER", "particle_beam": "P.BEAM", "photon_bolt": "PHOTON"}
