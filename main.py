@@ -17,6 +17,7 @@ from settings import *
 from player import Player
 from enemies import KoDanFighter, ZandoZan, Meteor, CommandShip, EnemyMissile, set_turret_orientation
 from weapons import LaserBeam, ParticleBeamShot, PhotonBolt, DeathBlossom
+from levels import LEVELS, WaveSpawner
 from starfield import Starfield
 from hud import HUD
 from assets import (
@@ -47,9 +48,9 @@ class Game:
         self.death_blossom = None
 
         # Level management
-        self.levels = list(DEFAULT_LEVELS)
+        self.level_configs = LEVELS
         self.current_level_idx = 0
-        self.enemies_this_level = 0
+        self.wave_spawner = None
         self.level_timer = 0
         self.between_level_timer = 0
 
@@ -543,43 +544,25 @@ class Game:
                     sys.exit()
 
     def _start_level(self):
-        """Set up the current level."""
+        """Set up the current level using the wave spawner."""
         self.enemies.clear()
         self.enemy_missiles.clear()
         self.player_projectiles.clear()
         self.death_blossom = None
         self.level_timer = 0
 
-        if self.current_level_idx >= len(self.levels):
+        if self.current_level_idx >= len(self.level_configs):
             # Completed all levels!
             self.state = STATE_GAMEOVER
             return
 
-        level_type = self.levels[self.current_level_idx]
+        config = self.level_configs[self.current_level_idx]
+        self.wave_spawner = WaveSpawner(config)
+        self.wave_spawner.start()
 
-        if level_type == LEVEL_TRIANGLES:
-            num = 8 + self.current_level_idx * 2
-            ZandoZan._spawn_index = 0  # reset ring distribution
-            ZandoZan._alive_count = 0  # reset alive tracker
-            for _ in range(num):
-                self.enemies.append(ZandoZan())
-            self.enemies_this_level = num
-        elif level_type == LEVEL_FIGHTERS:
-            num = 5 + self.current_level_idx * 2
-            for _ in range(num):
-                self.enemies.append(KoDanFighter())
-            self.enemies_this_level = num
-        elif level_type == LEVEL_METEORS:
-            num = 15 + self.current_level_idx * 3
-            for _ in range(min(num, 50)):
-                self.enemies.append(Meteor())
-            self.enemies_this_level = min(num, 50)
-        elif level_type == LEVEL_COMMAND_SHIP:
-            self.enemies.append(CommandShip())
-            # Also spawn some escort fighters
-            for _ in range(4):
-                self.enemies.append(KoDanFighter())
-            self.enemies_this_level = 5
+        # Spawn the first batch (delay=0 waves)
+        new_enemies = self.wave_spawner.update(self.enemies)
+        self.enemies.extend(new_enemies)
 
         self.play_voice("prepare")
 
@@ -699,7 +682,7 @@ class Game:
         for enemy in self.enemies:
             if enemy.should_fire() and not enemy.exploding:
                 self.enemy_missiles.append(
-                    EnemyMissile(enemy.x, enemy.y, enemy.z)
+                    EnemyMissile(enemy.screen_x, enemy.screen_y, enemy.z)
                 )
                 self.play_sound("emissile")
 
@@ -737,7 +720,9 @@ class Game:
                 # Death blossom damages all enemies
                 for enemy in self.enemies:
                     if not enemy.exploding:
-                        enemy.take_damage(5)
+                        destroyed = enemy.take_damage(5)
+                        if destroyed and self.wave_spawner:
+                            self.wave_spawner.notify_kill()
 
         # Update target lock
         self.player.target_locked = False
@@ -752,17 +737,14 @@ class Game:
         if self.screen_shake > 0:
             self.screen_shake -= 1
 
-        # Check level completion
-        living_enemies = [e for e in self.enemies if not e.exploding]
-        if len(living_enemies) == 0 and len(self.enemies) == 0:
-            self._level_complete()
+        # Wave spawner: spawn new waves and respawns
+        if self.wave_spawner:
+            new_enemies = self.wave_spawner.update(self.enemies)
+            self.enemies.extend(new_enemies)
 
-        # Spawn replacement enemies on meteor/fighter levels
-        level_type = self.levels[self.current_level_idx] if self.current_level_idx < len(self.levels) else -1
-        if level_type == LEVEL_METEORS and len(self.enemies) < 5 and self.level_timer < 600:
-            self.enemies.append(Meteor())
-        elif level_type == LEVEL_TRIANGLES and len(self.enemies) < 4 and self.level_timer < 600:
-            self.enemies.append(ZandoZan())
+            # Check level completion
+            if self.wave_spawner.is_level_complete(self.enemies):
+                self._level_complete()
 
     def _fire_weapon(self, weapon_type):
         """Create a projectile for the fired weapon."""
@@ -791,6 +773,8 @@ class Game:
                     if destroyed:
                         self.player.score += enemy.score_value
                         self.player.enemies_destroyed += 1
+                        if self.wave_spawner:
+                            self.wave_spawner.notify_kill()
                         self.play_sound("explosion1")
                         self.screen_shake = 4
                     else:
@@ -876,10 +860,9 @@ class Game:
         game_surface.blit(wtxt, (SCREEN_WIDTH // 2 - wtxt.get_width() // 2, 10))
 
         # Draw level indicator
-        level_type = self.levels[self.current_level_idx] if self.current_level_idx < len(self.levels) else -1
-        level_names = {LEVEL_TRIANGLES: "TRAINING", LEVEL_FIGHTERS: "FIGHTERS", LEVEL_METEORS: "METEORS", LEVEL_COMMAND_SHIP: "COMMAND SHIP"}
+        level_name = self.wave_spawner.name if self.wave_spawner else "???"
         ltxt = self.hud.font_small.render(
-            f"LEVEL {self.current_level_idx + 1}: {level_names.get(level_type, '???')}", True, GREEN
+            f"LEVEL {self.current_level_idx + 1}: {level_name}", True, GREEN
         )
         game_surface.blit(ltxt, (10, 10))
 
@@ -907,12 +890,10 @@ class Game:
         self.hud.draw_message(self.screen, f"ENEMIES DESTROYED: {self.player.enemies_destroyed}",
                               y=320, color=CYAN)
 
-        if self.current_level_idx < len(self.levels):
-            level_type = self.levels[self.current_level_idx]
-            level_names = {LEVEL_TRIANGLES: "TRAINING TARGETS", LEVEL_FIGHTERS: "FIGHTER SQUADRON", LEVEL_METEORS: "METEOR FIELD",
-                           LEVEL_COMMAND_SHIP: "COMMAND SHIP"}
+        if self.current_level_idx < len(self.level_configs):
+            next_name = self.level_configs[self.current_level_idx]["display_name"]
             self.hud.draw_message(self.screen,
-                                  f"NEXT: {level_names.get(level_type, 'UNKNOWN')}",
+                                  f"NEXT: {next_name}",
                                   y=400, color=RED)
         else:
             self.hud.draw_message(self.screen, "VICTORY! THE FRONTIER IS SAVED!", y=400, color=YELLOW,
