@@ -1,5 +1,7 @@
 # Last Starfighter
 
+> **⚠️ Work in Progress** — This project is under active development. Features, balance, and levels are still being iterated on.
+
 Arcade game inspired by the 1984 movie "The Last Starfighter", built with Python and pygame.
 
 ## Status
